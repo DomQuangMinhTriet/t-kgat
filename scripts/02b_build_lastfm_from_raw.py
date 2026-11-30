@@ -13,8 +13,9 @@ from tkgat.pipeline.lastfm_raw import build_raw_dataset
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pairs", required=True, help="TSV and manifest produced by 01b_cut_lastfm.py")
-    parser.add_argument("--out", default="data/processed/lastfm-v02-14d")
-    parser.add_argument("--export-dir", default="data/export/kgat/lastfm-v02-14d")
+    parser.add_argument("--out", help="default data/processed/lastfm-v02-14d; required with --pretraining-subset-of")
+    parser.add_argument("--export-dir",
+                        help="default data/export/kgat/lastfm-v02-14d; required with --pretraining-subset-of")
     parser.add_argument("--freebase", default=DEFAULT_EXTRACT, help="verified 01c extraction from the 2015-04-16 dump")
     parser.add_argument(
         "--item-links", default=None,
@@ -26,6 +27,8 @@ def main(argv: list[str] | None = None) -> None:
              "PARENT_DIR is the processed 14-day dataset (its item_links.tsv is the mapping). "
              "The output is labelled as a pre-training subset in meta.json",
     )
+    parser.add_argument("--parent-pairs", default="data/raw/lastfm-v02-14d/pairs.tsv",
+                        help="14-day pairs.tsv; with --pretraining-subset-of every subset row is checked against it")
     parser.add_argument("--q-val", type=float, default=Q_VAL)
     parser.add_argument("--q-test", type=float, default=Q_TEST)
     parser.add_argument("--kcore", type=int, default=KCORE)
@@ -44,8 +47,17 @@ def main(argv: list[str] | None = None) -> None:
     if args.target_interactions < 0 or args.user_seed < 0:
         parser.error("--target-interactions and --user-seed must be nonnegative")
     subset = args.pretraining_subset_of
-    if args.item_links is None:
-        args.item_links = f"{subset}/item_links.tsv" if subset else ITEM_LINKS_DRIVE
+    if subset:
+        if not args.out or not args.export_dir:
+            parser.error("--pretraining-subset-of needs explicit --out and --export-dir: it must never default "
+                         "to the 14-day directories")
+        if args.item_links:
+            parser.error("--pretraining-subset-of always uses PARENT_DIR/item_links.tsv; do not pass --item-links")
+        args.item_links = None
+    else:
+        args.out = args.out or "data/processed/lastfm-v02-14d"
+        args.export_dir = args.export_dir or "data/export/kgat/lastfm-v02-14d"
+        args.item_links = args.item_links or ITEM_LINKS_DRIVE
     source = args.freebase
     try:
         validate_extract(source)
@@ -53,7 +65,7 @@ def main(argv: list[str] | None = None) -> None:
         parser.error(f"Run python scripts/01c_extract_freebase.py first; invalid extraction: {exc}")
     meta = build_raw_dataset(
         args.pairs, args.out, args.export_dir, source, kg_mode="two-hop", protocol_v2=subset is None,
-        pretraining_subset_of=subset,
+        pretraining_subset_of=subset, parent_pairs=args.parent_pairs if subset else None,
         item_links=args.item_links, q_val=args.q_val,
         q_test=args.q_test, kcore=args.kcore, overwrite=args.overwrite,
         engine=args.engine, memory_limit=args.memory_limit, scratch_dir=args.scratch_dir,

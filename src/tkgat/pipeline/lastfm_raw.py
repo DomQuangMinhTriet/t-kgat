@@ -150,6 +150,7 @@ def build_raw_dataset(
     compact_entities: bool = False,
     protocol_v2: bool = False,
     pretraining_subset_of: str | Path | None = None,
+    parent_pairs: str | Path | None = None,
 ) -> dict:
     started = time.perf_counter()
     output, export = Path(output), Path(export)
@@ -157,6 +158,16 @@ def build_raw_dataset(
         raise ValueError("Processed and export directories must be separate, non-nested directories")
     if export.resolve() in output.resolve().parents:
         raise ValueError("Processed and export directories must be separate, non-nested directories")
+    if pretraining_subset_of is not None:
+        from tkgat.data.protocol_v2 import check_subset_outputs
+
+        if parent_pairs is None:
+            raise ValueError("A pre-training subset needs the 14-day pairs file (parent_pairs) to verify its rows")
+        parent_links = Path(pretraining_subset_of) / "item_links.tsv"
+        if item_links is not None and Path(item_links).resolve() != parent_links.resolve():
+            raise ValueError("A pre-training subset uses the item_links.tsv of the 14-day dataset, no other mapping")
+        check_subset_outputs(output, export, pretraining_subset_of, parent_pairs)
+        item_links = parent_links
     sources = [pairs, str(pairs) + ".meta.json", freebase, item_links]
     for source in sources:
         if source is None:
@@ -189,7 +200,7 @@ def build_raw_dataset(
             raise ValueError("A pre-training subset is built two-hop and is not a protocol_v2 build")
         from tkgat.data.protocol_v2 import check_subset_inputs
 
-        subset = check_subset_inputs(pairs, pretraining_subset_of, extraction)
+        subset = check_subset_inputs(pairs, pretraining_subset_of, extraction, parent_pairs)
     if target_interactions is not None and (target_interactions < 1 or user_seed < 0):
         raise ValueError("target_interactions must be positive and user_seed nonnegative")
     kg_options = {"kg_mode": kg_mode, "kg_entity_min": kg_entity_min, "kg_relation_min": kg_relation_min,
@@ -249,7 +260,10 @@ def _finish_raw_dataset(pairs, output, export, freebase, item_links, split, enc,
                      else set(links.values()))
         seed_hash = hashlib.sha256("\n".join(sorted(seed_mids)).encode()).hexdigest()
         if subset is not None:
-            subset_info, parent_mids = subset
+            from tkgat.data.protocol_v2 import check_subset_item_links
+
+            subset_info, parent_mids, parent_links = subset
+            check_subset_item_links(enc.item_ids, links, parent_links)
             if not seed_mids <= parent_mids:
                 raise ValueError(
                     "Subset items are not contained in the 14-day train items the extraction was seeded with")
@@ -462,6 +476,8 @@ def _finish_raw_dataset(pairs, output, export, freebase, item_links, split, enc,
         if path.is_file() and path != output / "meta.json"
     }
     write_json(output / "meta.json", processed_meta)
+    if subset is not None:
+        meta["pretraining_subset"] = subset
     write_json(export / "dataset_meta.json", meta)
     print(f"[02b] Build complete: elapsed={timing_seconds['total_before_metadata_finalization']:.2f}s", flush=True)
     return meta

@@ -195,3 +195,21 @@ The current branch's old training KG loader supports one-hop graphs. Triet's
 separate trainer/loader port is required to consume the two-hop artifacts, as
 specified in the restart plan. A 14-day **training data config** is also a separate
 deliverable; this port only contains data-construction scripts and their checks.
+
+## Pre-training subsets (not decision-0021 data)
+
+A shorter window can be built from the existing 14-day Freebase extraction for small-set experiments:
+
+```powershell
+python scripts/01b2_subwindow_from_pairs.py --days 5 --out data/raw/lastfm-sub5d
+python scripts/02b_build_lastfm_from_raw.py --pairs data/raw/lastfm-sub5d/pairs.tsv `
+  --pretraining-subset-of data/processed/lastfm-v02-14d --parent-pairs data/raw/lastfm-v02-14d/pairs.tsv `
+  --out data/processed/lastfm-sub5d --export-dir data/export/kgat/lastfm-sub5d --engine duckdb
+```
+
+The build checks the data, not only the manifests: the subset rows must equal the 14-day rows before the subset
+end (none foreign, none missing, all inside the window), the manifest counts and timestamp range are recomputed,
+the parent `item_links.tsv` must match the hash recorded at its build, and every subset train item must be a
+14-day train item with the same MID. `--out` and `--export-dir` are mandatory in this mode and may not overlap
+the 14-day data; a non-empty directory is reused (with `--overwrite`) only if it is itself a labelled subset output.
+Outputs carry `pretraining_subset` in `kg_meta.json` and `dataset_meta.json`. Never report them as 0021 results.
