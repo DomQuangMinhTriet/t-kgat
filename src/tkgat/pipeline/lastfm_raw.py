@@ -227,7 +227,8 @@ def build_raw_dataset(
 
 def _finish_raw_dataset(pairs, output, export, freebase, item_links, split, enc,
                         cut_meta, audit, excluded_interactions, *, disk=None, kg_mode="one-hop",
-                        kg_entity_min=1, kg_relation_min=1, compact_entities=False, protocol=None, subset=None, build_started=None):
+                        kg_entity_min=1, kg_relation_min=1, compact_entities=False, protocol=None, subset=None,
+                        build_started=None):
     """Shared KG construction and provenance for both interaction-processing engines."""
     kg_started = time.perf_counter()
     build_started = kg_started if build_started is None else build_started
@@ -250,7 +251,8 @@ def _finish_raw_dataset(pairs, output, export, freebase, item_links, split, enc,
         if subset is not None:
             subset_info, parent_mids = subset
             if not seed_mids <= parent_mids:
-                raise ValueError("Subset items are not contained in the 14-day train items the extraction was seeded with")
+                raise ValueError(
+                    "Subset items are not contained in the 14-day train items the extraction was seeded with")
             subset = {**subset_info, "subset_seed_mids": len(seed_mids), "subset_seed_mids_sha256": seed_hash}
         else:
             if seed_hash != extraction["seed_mids_sha256"]:
