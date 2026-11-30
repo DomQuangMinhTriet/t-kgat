@@ -645,3 +645,42 @@ def test_cli_ctrl_c_preserves_checkpoint_and_the_same_command_continues(inputs, 
     monkeypatch.setattr(freebase_dump, "rdf_rows", original)
     main(args)
     assert validate_extract(output)["sha256"] == sha256_file(inputs["freebase"])
+
+
+def _subset_inputs(tmp_path, **cut_changes):
+    import hashlib
+
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    mids = ["m.1", "m.2", "m.3"]
+    (parent / "item_links.tsv").write_text(
+        "item\tfreebase_id\n" + "".join(f"{i}\t{m}\n" for i, m in enumerate(mids)) + "9\t\n", encoding="utf-8")
+    seed_hash = hashlib.sha256("\n".join(sorted(mids)).encode()).hexdigest()
+    extraction = {"seed_mids_sha256": seed_hash, "seed_pairs_sha256": "p" * 64, "source_snapshot": protocol.SNAPSHOT,
+                  "seed_scope": "protocol-v2 train items", "source_fingerprint": {"sha256": "d" * 64}}
+    cut = {"pair_universe": "raw_events", "timestamp_policy": "earliest_in_window", "min_events_user": 0,
+           "start_inclusive": protocol.WINDOW_START, "end_exclusive": protocol.WINDOW_START + 5 * 86400,
+           "subset_of_sha256": "p" * 64, **cut_changes}
+    pairs = tmp_path / "pairs.tsv"
+    Path(str(pairs) + ".meta.json").write_text(json.dumps(cut), encoding="utf-8")
+    return pairs, parent, extraction
+
+
+def test_subset_gate_accepts_contained_cut_and_labels_it(tmp_path):
+    info, mids = protocol.check_subset_inputs(*_subset_inputs(tmp_path))
+    assert mids == {"m.1", "m.2", "m.3"} and "NOT decision-0021" in info["label"]
+
+
+@pytest.mark.parametrize("change", [
+    {"subset_of_sha256": "x" * 64}, {"start_inclusive": protocol.WINDOW_START + 1},
+    {"end_exclusive": protocol.WINDOW_END + 1}, {"timestamp_policy": "latest"},
+])
+def test_subset_gate_rejects_cuts_not_contained_in_the_14_day_build(tmp_path, change):
+    with pytest.raises(ValueError):
+        protocol.check_subset_inputs(*_subset_inputs(tmp_path, **change))
+
+
+def test_subset_gate_rejects_parent_mapping_that_is_not_the_extraction_seed_set(tmp_path):
+    pairs, parent, extraction = _subset_inputs(tmp_path)
+    with pytest.raises(ValueError, match="seed set"):
+        protocol.check_subset_inputs(pairs, parent, {**extraction, "seed_mids_sha256": "0" * 64})

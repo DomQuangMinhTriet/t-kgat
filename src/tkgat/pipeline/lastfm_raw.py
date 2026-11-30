@@ -149,6 +149,7 @@ def build_raw_dataset(
     user_seed: int = 2019,
     compact_entities: bool = False,
     protocol_v2: bool = False,
+    pretraining_subset_of: str | Path | None = None,
 ) -> dict:
     started = time.perf_counter()
     output, export = Path(output), Path(export)
@@ -182,10 +183,18 @@ def build_raw_dataset(
             raise ValueError("0021 requires quantiles 0.8/0.9, train 10-core, two-hop, "
                              "no KG frequency pruning or sampling")
         protocol = check_build_inputs(pairs, item_links, extraction, read_item_links(item_links))
+    subset = None
+    if pretraining_subset_of is not None:
+        if protocol_v2 or kg_mode != "two-hop":
+            raise ValueError("A pre-training subset is built two-hop and is not a protocol_v2 build")
+        from tkgat.data.protocol_v2 import check_subset_inputs
+
+        subset = check_subset_inputs(pairs, pretraining_subset_of, extraction)
     if target_interactions is not None and (target_interactions < 1 or user_seed < 0):
         raise ValueError("target_interactions must be positive and user_seed nonnegative")
     kg_options = {"kg_mode": kg_mode, "kg_entity_min": kg_entity_min, "kg_relation_min": kg_relation_min,
                   "compact_entities": compact_entities or target_interactions is not None, "protocol": protocol,
+                  "subset": subset,
                   "build_started": started}
     if engine == "auto":
         manifest = json.loads(Path(str(pairs) + ".meta.json").read_text(encoding="utf-8"))
@@ -218,7 +227,7 @@ def build_raw_dataset(
 
 def _finish_raw_dataset(pairs, output, export, freebase, item_links, split, enc,
                         cut_meta, audit, excluded_interactions, *, disk=None, kg_mode="one-hop",
-                        kg_entity_min=1, kg_relation_min=1, compact_entities=False, protocol=None, build_started=None):
+                        kg_entity_min=1, kg_relation_min=1, compact_entities=False, protocol=None, subset=None, build_started=None):
     """Shared KG construction and provenance for both interaction-processing engines."""
     kg_started = time.perf_counter()
     build_started = kg_started if build_started is None else build_started
@@ -238,10 +247,16 @@ def _finish_raw_dataset(pairs, output, export, freebase, item_links, split, enc,
         seed_mids = (set(items.freebase_id.dropna()) if extraction.get("seed_scope") == "protocol-v2 train items"
                      else set(links.values()))
         seed_hash = hashlib.sha256("\n".join(sorted(seed_mids)).encode()).hexdigest()
-        if seed_hash != extraction["seed_mids_sha256"]:
-            raise ValueError("Mapping MID set differs from the 01c extraction; rerun 01c with this mapping")
-        if extraction.get("item_links_sha256") != source_sha256(links_path):
-            raise ValueError("Mapping SHA-256 differs from 01c extraction; rerun 01c with this mapping")
+        if subset is not None:
+            subset_info, parent_mids = subset
+            if not seed_mids <= parent_mids:
+                raise ValueError("Subset items are not contained in the 14-day train items the extraction was seeded with")
+            subset = {**subset_info, "subset_seed_mids": len(seed_mids), "subset_seed_mids_sha256": seed_hash}
+        else:
+            if seed_hash != extraction["seed_mids_sha256"]:
+                raise ValueError("Mapping MID set differs from the 01c extraction; rerun 01c with this mapping")
+            if extraction.get("item_links_sha256") != source_sha256(links_path):
+                raise ValueError("Mapping SHA-256 differs from 01c extraction; rerun 01c with this mapping")
         bundle = build_twohop(items, graph, evidence, {"t1": split.t1, "t2": split.t2},
                               entity_min=kg_entity_min, relation_min=kg_relation_min,
                               compact_entities=compact_entities)
@@ -278,6 +293,7 @@ def _finish_raw_dataset(pairs, output, export, freebase, item_links, split, enc,
         "kg_construction": bundle.report if bundle is not None else {"method": "legacy outgoing one-hop"},
         "freebase_extraction": extraction,
         "protocol_v2": protocol,
+        "pretraining_subset": subset,
         "freebase_sha256": source_sha256(freebase),
         "relation_schema": "KGAT Last-FM: fixed nine relations, original order",
         "selected_relations": relation_names,

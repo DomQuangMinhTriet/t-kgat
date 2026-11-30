@@ -17,8 +17,14 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--export-dir", default="data/export/kgat/lastfm-v02-14d")
     parser.add_argument("--freebase", default=DEFAULT_EXTRACT, help="verified 01c extraction from the 2015-04-16 dump")
     parser.add_argument(
-        "--item-links", default=ITEM_LINKS_DRIVE,
-        help="new mapping in the supplied Drive ZIP; use the same source as 01c",
+        "--item-links", default=None,
+        help="new mapping in the supplied Drive ZIP (default); use the same source as 01c",
+    )
+    parser.add_argument(
+        "--pretraining-subset-of", metavar="PARENT_DIR",
+        help="build a sub-window set NOT bound by decision 0021 from the existing 14-day Freebase extraction; "
+             "PARENT_DIR is the processed 14-day dataset (its item_links.tsv is the mapping). "
+             "The output is labelled as a pre-training subset in meta.json",
     )
     parser.add_argument("--q-val", type=float, default=Q_VAL)
     parser.add_argument("--q-test", type=float, default=Q_TEST)
@@ -37,13 +43,17 @@ def main(argv: list[str] | None = None) -> None:
         parser.error("--kcore must be at least 1")
     if args.target_interactions < 0 or args.user_seed < 0:
         parser.error("--target-interactions and --user-seed must be nonnegative")
+    subset = args.pretraining_subset_of
+    if args.item_links is None:
+        args.item_links = f"{subset}/item_links.tsv" if subset else ITEM_LINKS_DRIVE
     source = args.freebase
     try:
         validate_extract(source)
     except (OSError, ValueError) as exc:
         parser.error(f"Run python scripts/01c_extract_freebase.py first; invalid extraction: {exc}")
     meta = build_raw_dataset(
-        args.pairs, args.out, args.export_dir, source, kg_mode="two-hop", protocol_v2=True,
+        args.pairs, args.out, args.export_dir, source, kg_mode="two-hop", protocol_v2=subset is None,
+        pretraining_subset_of=subset,
         item_links=args.item_links, q_val=args.q_val,
         q_test=args.q_test, kcore=args.kcore, overwrite=args.overwrite,
         engine=args.engine, memory_limit=args.memory_limit, scratch_dir=args.scratch_dir,
