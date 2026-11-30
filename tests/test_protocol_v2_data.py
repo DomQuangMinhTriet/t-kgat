@@ -645,3 +645,212 @@ def test_cli_ctrl_c_preserves_checkpoint_and_the_same_command_continues(inputs, 
     monkeypatch.setattr(freebase_dump, "rdf_rows", original)
     main(args)
     assert validate_extract(output)["sha256"] == sha256_file(inputs["freebase"])
+
+
+DAY = 86400
+
+
+def _write_cut(path, frame, end, **extra):
+    """Write pairs.tsv plus a manifest that is consistent with the rows (hash, counts, range)."""
+    frame.to_csv(path, sep="\t", index=False)
+    manifest = {"pair_universe": "raw_events", "timestamp_policy": "earliest_in_window", "min_events_user": 0,
+                "start_inclusive": protocol.WINDOW_START, "end_exclusive": end, "pairs": len(frame),
+                "users": int(frame.user.nunique()), "items": int(frame.item.nunique()),
+                "min_ts": int(frame.ts.min()), "max_ts": int(frame.ts.max()), "sha256": sha256_file(path), **extra}
+    Path(str(path) + ".meta.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return manifest
+
+
+def _subset_world(tmp_path):
+    """A 14-day parent (cut + processed dataset + extraction) and its 5-day subset, all consistent."""
+    import hashlib
+
+    start = protocol.WINDOW_START
+    mids = ["m.1", "m.2", "m.3"]
+    parent = tmp_path / "parent"
+    (parent / "kg" / "default").mkdir(parents=True)
+    links = parent / "item_links.tsv"
+    links.write_text("item\tfreebase_id\n" + "".join(f"{i}\t{m}\n" for i, m in enumerate(mids, 1)) + "9\t\n",
+                     encoding="utf-8")
+    frame = pd.DataFrame([(1, 1, start), (1, 2, start + DAY), (2, 1, start + 2 * DAY), (2, 3, start + 4 * DAY),
+                          (3, 2, start + 6 * DAY), (3, 3, start + 10 * DAY)], columns=["user", "item", "ts"])
+    raw = tmp_path / "raw14"
+    raw.mkdir()
+    parent_pairs = raw / "pairs.tsv"
+    parent_cut = _write_cut(parent_pairs, frame, protocol.WINDOW_END)
+    extraction = {"seed_mids_sha256": hashlib.sha256("\n".join(sorted(mids)).encode()).hexdigest(),
+                  "seed_pairs_sha256": parent_cut["sha256"], "item_links_sha256": "i" * 64,
+                  "source_snapshot": protocol.SNAPSHOT, "seed_scope": "protocol-v2 train items",
+                  "source_fingerprint": {"sha256": "d" * 64}}
+    (parent / "meta.json").write_text(json.dumps({"artifact_sha256": {"item_links.tsv": sha256_file(links)}}),
+                                      encoding="utf-8")
+    (parent / "kg" / "default" / "kg_meta.json").write_text(json.dumps({"inputs": {
+        "protocol_v2": {"status": "proposed"}, "pairs_sha256": parent_cut["sha256"], "item_links_sha256": "i" * 64,
+    }}), encoding="utf-8")
+    world = {"frame": frame, "parent": parent, "parent_pairs": parent_pairs, "extraction": extraction,
+             "parent_sha": parent_cut["sha256"], "pairs": tmp_path / "sub5.tsv"}
+    _write_subset(world, frame[frame.ts < start + 5 * DAY])
+    return world
+
+
+def _write_subset(world, frame, **changes):
+    manifest = {"end_exclusive": protocol.WINDOW_START + 5 * DAY, "subset_of_sha256": world["parent_sha"],
+                "subset_days": 5, **changes}
+    _write_cut(world["pairs"], frame, manifest.pop("end_exclusive"), **manifest)
+
+
+def _check(world, **overrides):
+    world = {**world, **overrides}
+    return protocol.check_subset_inputs(world["pairs"], world["parent"], world["extraction"], world["parent_pairs"])
+
+
+def test_subset_gate_accepts_the_real_first_days_and_labels_them(tmp_path):
+    info, mids, links = _check(_subset_world(tmp_path))
+    assert mids == {"m.1", "m.2", "m.3"} and "NOT decision-0021" in info["label"]
+    assert info["rows_verified_against_parent"] == 4 and links[9] == ""
+
+
+def test_subset_gate_rejects_rows_that_are_not_in_the_14_day_pairs(tmp_path):
+    world = _subset_world(tmp_path)
+    forged = world["frame"][world["frame"].ts < protocol.WINDOW_START + 5 * DAY].copy()
+    forged.loc[forged.index[0], "ts"] += 60  # a consistent manifest cannot hide a changed row
+    _write_subset(world, forged)
+    with pytest.raises(ValueError, match="not in the 14-day cut"):
+        _check(world)
+
+
+def test_subset_gate_rejects_a_subset_that_drops_14_day_rows(tmp_path):
+    world = _subset_world(tmp_path)
+    _write_subset(world, world["frame"][world["frame"].ts < protocol.WINDOW_START + 5 * DAY].iloc[:-1])
+    with pytest.raises(ValueError, match="rows missing"):
+        _check(world)
+
+
+def test_subset_gate_rejects_timestamps_beyond_the_declared_end(tmp_path):
+    world = _subset_world(tmp_path)
+    _write_subset(world, world["frame"][world["frame"].ts < protocol.WINDOW_START + 7 * DAY])  # ts of 6 days
+    with pytest.raises(ValueError, match="outside its window"):
+        _check(world)
+
+
+def test_subset_gate_recomputes_the_manifest_range_from_the_rows(tmp_path):
+    world = _subset_world(tmp_path)
+    manifest_path = Path(str(world["pairs"]) + ".meta.json")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["max_ts"] -= 1
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="max_ts"):
+        _check(world)
+
+
+def test_subset_gate_rejects_a_changed_14_day_pairs_file(tmp_path):
+    world = _subset_world(tmp_path)
+    with open(world["parent_pairs"], "a", encoding="utf-8") as handle:
+        handle.write("4\t4\t1\n")
+    with pytest.raises(ValueError, match="SHA-256"):
+        _check(world)
+
+
+@pytest.mark.parametrize("change", [
+    {"subset_of_sha256": "x" * 64}, {"start_inclusive": protocol.WINDOW_START + 1},
+    {"end_exclusive": protocol.WINDOW_END + 1}, {"timestamp_policy": "latest"}, {"subset_days": 4},
+])
+def test_subset_gate_rejects_cuts_not_contained_in_the_14_day_build(tmp_path, change):
+    world = _subset_world(tmp_path)
+    _write_subset(world, world["frame"][world["frame"].ts < protocol.WINDOW_START + 5 * DAY], **change)
+    with pytest.raises(ValueError):
+        _check(world)
+
+
+def test_subset_gate_rejects_parent_mapping_that_is_not_the_extraction_seed_set(tmp_path):
+    world = _subset_world(tmp_path)
+    with pytest.raises(ValueError, match="seed set"):
+        _check(world, extraction={**world["extraction"], "seed_mids_sha256": "0" * 64})
+
+
+def test_subset_gate_rejects_an_item_links_file_edited_after_the_build(tmp_path):
+    world = _subset_world(tmp_path)
+    with open(world["parent"] / "item_links.tsv", "a", encoding="utf-8") as handle:
+        handle.write("10\tm.9\n")
+    with pytest.raises(ValueError, match="recorded when the 14-day dataset was built"):
+        _check(world)
+
+
+@pytest.mark.parametrize("inputs", [
+    {"item_links_sha256": "z" * 64}, {"pairs_sha256": "z" * 64}, {"protocol_v2": None},
+    {"pretraining_subset": {"label": "another subset"}},
+])
+def test_subset_gate_rejects_a_parent_that_is_not_the_0021_build(tmp_path, inputs):
+    world = _subset_world(tmp_path)
+    path = world["parent"] / "kg" / "default" / "kg_meta.json"
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    meta["inputs"].update(inputs)
+    path.write_text(json.dumps(meta), encoding="utf-8")
+    with pytest.raises(ValueError):
+        _check(world)
+
+
+def test_subset_items_must_be_14_day_items_with_the_same_mid():
+    parent_links = {1: "m.1", 2: "m.2", 9: ""}
+    protocol.check_subset_item_links([1, 2, 9], {1: "m.1", 2: "m.2"}, parent_links)
+    with pytest.raises(ValueError, match="not 14-day train items"):
+        protocol.check_subset_item_links([1, 5], {1: "m.1"}, parent_links)
+    with pytest.raises(ValueError, match="another Freebase MID"):
+        protocol.check_subset_item_links([1, 2], {1: "m.1", 2: "m.7"}, parent_links)
+    with pytest.raises(ValueError, match="another Freebase MID"):
+        protocol.check_subset_item_links([9], {9: "m.5"}, parent_links)
+
+
+def _outputs(tmp_path):
+    parent, parent_pairs = tmp_path / "proc" / "lastfm-v02-14d", tmp_path / "raw" / "lastfm-v02-14d" / "pairs.tsv"
+    parent.mkdir(parents=True)
+    parent_pairs.parent.mkdir(parents=True)
+    return parent, parent_pairs
+
+
+def test_subset_outputs_may_be_new_or_empty_directories(tmp_path):
+    parent, parent_pairs = _outputs(tmp_path)
+    (tmp_path / "emptyexp").mkdir()
+    protocol.check_subset_outputs(tmp_path / "proc" / "sub5", tmp_path / "emptyexp", parent, parent_pairs)
+
+
+def test_subset_outputs_refuse_the_14_day_directories_even_with_other_paths_changed(tmp_path):
+    parent, parent_pairs = _outputs(tmp_path)
+    export14 = tmp_path / "export" / "lastfm-v02-14d"
+    export14.mkdir(parents=True)
+    (export14 / "dataset_meta.json").write_text("{}", encoding="utf-8")
+    (parent / "meta.json").write_text("{}", encoding="utf-8")
+    new = tmp_path / "proc" / "sub5"
+    elsewhere = tmp_path / "e"
+    cases = [(parent, elsewhere), (parent / "sub", elsewhere), (tmp_path / "proc", elsewhere),
+             (tmp_path / "raw" / "lastfm-v02-14d" / "x", elsewhere),
+             (new, export14), (tmp_path / "proc" / "other", export14.parent)]
+    for output, export in cases:
+        with pytest.raises(ValueError):
+            protocol.check_subset_outputs(output, export, parent, parent_pairs)
+
+
+def test_subset_outputs_reuse_only_a_labelled_subset_directory(tmp_path):
+    parent, parent_pairs = _outputs(tmp_path)
+    out, exp = tmp_path / "proc" / "sub5", tmp_path / "exp5"
+    (out / "kg" / "default").mkdir(parents=True)
+    exp.mkdir()
+    (out / "train.csv").write_text("x", encoding="utf-8")
+    (exp / "train.txt").write_text("x", encoding="utf-8")
+    with pytest.raises(ValueError, match="not a labelled"):
+        protocol.check_subset_outputs(out, exp, parent, parent_pairs)
+    (out / "kg" / "default" / "kg_meta.json").write_text(json.dumps({"inputs": {"pretraining_subset": {"a": 1}}}),
+                                                         encoding="utf-8")
+    with pytest.raises(ValueError, match="not a labelled"):
+        protocol.check_subset_outputs(out, exp, parent, parent_pairs)  # export still unlabelled
+    (exp / "dataset_meta.json").write_text(json.dumps({"pretraining_subset": {"a": 1}}), encoding="utf-8")
+    protocol.check_subset_outputs(out, exp, parent, parent_pairs)
+
+
+def test_02b_subset_needs_explicit_output_dirs_and_the_parent_mapping(tmp_path):
+    main = runpy.run_path("scripts/02b_build_lastfm_from_raw.py")["main"]
+    base = ["--pairs", str(tmp_path / "p.tsv"), "--pretraining-subset-of", str(tmp_path / "parent")]
+    for extra in ([], ["--out", str(tmp_path / "o")], ["--export-dir", str(tmp_path / "e")],
+                  ["--out", str(tmp_path / "o"), "--export-dir", str(tmp_path / "e"), "--item-links", "other.tsv"]):
+        with pytest.raises(SystemExit):
+            main(base + extra)
