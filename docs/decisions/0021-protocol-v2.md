@@ -125,10 +125,12 @@ request to move the report. The details are the sections below.
    on 2.43 million train pairs), about 10 hours for one selection fit and about 6 hours for one refit. The full plan (3 seeds of four main
    models, the permutation control and two ablations) is then about 360 hours; the hours from 28/11 07:00 to 5/12 07:00 are about 90
    (three accounts of 30 hours). The plan does not fit in one week.
-5. **What is cut, and when.** *Open.* Phon has no further opinion on the order (2026-11-26) and asked that every cut (fewer seeds of the controls or of the main models down to 3, a smaller gamma
-   grid) be written here before it is applied, and has not agreed to a fixed order. The decision is taken together after the benchmark
-   (morning of 2026-11-28), written in this file in a commit of its own, **before anyone opens a test score**. Proposal of Triet for the
-   order: one seed of the four main models, then one seed of the controls and the ablations, then more seeds.
+5. **What is cut, and when.** Decided on 2026-12-04 (proposal of Triet, to be approved by Phon in the pull request), **before any KGAT validation score beyond epoch 5 is used for a decision (the author of this record has not analysed the curve) and before any test score is opened**. Every run stays `--val-only`.
+   - **Measured cost.** Phase 1 (KGAT, seed 2019, 5 epochs, Kaggle T4, `--val-only`) took 1721.5 to 1721.8 s of training per epoch, about 5.7 s per validation and about 3.6 s per checkpoint, so about 1726 s per epoch in effect, plus about 57 s to load the graph in each session. One KGAT fit of 150 epochs is therefore about 71.9 h, more than the hours available on the accounts of Phon in one week. The estimate of 5.4 minutes per epoch in item 4 was about 5.3 times too low (measured: 28.8 minutes). No full KGAT fit fits this week.
+   - **What is run.** KGAT, one fixed point (section 5), **seed 2019 only**, `--val-only`, **cut at epoch 100**. The cut epoch is fixed here and is not moved after the curve is seen. The run in chained sessions continued to epoch 105 (the epoch state file holds 105 rows; this is a row count, the values were not read before this commit). **Epochs 101 to 105 are not used for any selection, comparison or table**; only epochs 5, 10, ..., 100 are. Early stopping (`patience` 10) stays active: if it stopped the run before epoch 100, the last evaluated epoch is the end of the run and this is reported.
+   - **How it is read.** The KGAT run up to epoch 100 is compared with KGAT-noKG seed 2019 on the validation Recall@20 at the same epochs (5, 10, ..., 100), from the epoch history of each run. It is one seed on validation: no significance test, no claim about the effect of the knowledge graph, and no test score. The noKG runs were not truncated (best epochs 145, 90 and 130 over seeds 2019, 2020 and 2021), so the comparison at epoch 100 is a comparison at equal epochs, not of best against best. The `device` of every compared run (Kaggle T4 against the laptop) is read from the registry and reported.
+   - **What is not run.** KGAT seeds 2020 and 2021; T-KGAT, the permutation control and the ablations (`tkgat_points` in `scripts/run.py` needs `kgat_val_summary.json`, which is written only after KGAT has finished all three seeds); any refit of KGAT. The report states that time is untested for these reasons and not that time was tested and found useless.
+   - **Test.** No test score is opened by this record. Which models are refit and scored on test (BPR-MF refit is cheap, about 13 min per seed; a noKG refit is about 9 to 11 h per seed; a refit of a truncated KGAT run is not defined) is **open** and is decided in a further commit before any test score is opened.
 
 ## 8. Rules of work
 1. One protocol file (this one). Nobody marks a record accepted alone; the other author approves it in the pull request.
@@ -149,6 +151,7 @@ request to move the report. The details are the sections below.
 - KG source and mapping changed after 15/11; coverage rates of section 3 item 10.
 - Meaning of gamma changes slightly at refit (section 4 item 3); date of the artist relation (section 4 item 4).
 - Any cut of runs (section 7 item 5), and that estimates of hours were made before the benchmark.
+- KGAT is a single seed cut at epoch 100 on validation only; T-KGAT, the controls and the ablations were not run in the time available (section 7 item 5); measured 1726 s per epoch against the 5.4 minutes of section 7 item 4.
 
 ## 10. Open items
 | # | Item | Owner | Due |
@@ -158,7 +161,7 @@ request to move the report. The details are the sections below.
 | 3 | Real build: window numbers, KG coverage (two rates) | Phon | 27/11 |
 | 4 | Time to scan the raw `.inter` for the 14-day window (Phon: "probably in time" for 27/11, not measured) | Phon | 26/11 evening |
 | 6 | Refit epoch rule: decided, median of per-seed `best_epoch` (section 5 item 4); Phon to confirm | Phon | 27/11 |
-| 7 | What is cut and in which order (section 7 item 5) | both | 28/11, after the benchmark |
+| 7 | What is cut and in which order (section 7 item 5) | both | decided 2026-12-04 (7.5), Phon to approve in the PR |
 | 8 | Specification of `control` and `ablate` | Phon | 28/11 |
 
 ## 11. Schedule (proposed; fixed only if the advisor agrees to move the report to 5-6/12)
